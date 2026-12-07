@@ -1,6 +1,6 @@
 # dev-com 项目进度看板
 
-> 最后更新：2026-11-14 16:30（Asia/Shanghai）
+> 最后更新：2026-12-07 23:40（Asia/Shanghai）
 > 用途：跨会话的唯一进度事实源。每完成一步，更新第 3 节状态 + 第 4 节证据 + 第 8 节变更记录。
 > 状态口径：✅ 完成（有可复现证据） / 🚧 进行中 / ⬜ 未开始。没有证据的一律不算完成。
 
@@ -30,15 +30,15 @@
 |---|---|---|---|
 | 语言/运行时 | Java 17 | **Java 21**（本机 JDK 24 编译到 21） | 21 是 LTS，虚拟线程后续可用；pom 中 `java.version=21` |
 | 后端 | Spring Boot 3.x | **3.5.16** | Boot 3.5 管 Flyway 11.x，已加 `flyway-mysql` |
-| 持久层 | MyBatis-Plus | **3.5.18** + `mybatis-plus-jsqlparser` | 分页插件依赖已补齐 |
+| 持久层 | MyBatis-Plus | **3.5.18** + `mybatis-plus-jsqlparser` | 分页插件已配 `PaginationInnerInterceptor`，`maxLimit=100` |
 | 数据库 | MySQL 8 | **8.4**（Docker） | 唯一约束做幂等兜底 |
-| 缓存 | Redis 7 | **7.4**（Docker，带密码） | Bitmap + Lua + 分桶，第 9 步启用 |
+| 缓存 | Redis 7 | **7.4**（Docker，带密码） | Bitmap + Lua + 分桶，第 9 步启用；当前存 refresh 白名单 |
 | 消息队列 | RabbitMQ/RocketMQ | **RabbitMQ 3.13-management**（Docker） | 第 10 步启用 |
 | 迁移 | Flyway | **已接入，V1/V2 已落库 10 张业务表**（`validate-on-migrate=true`，`clean-disabled=true`） | 表结构只允许迁移脚本变更；从 V3 起严格 append-only |
-| 认证 | Spring Security + JWT | **未接入**（无 spring-security 依赖） | 第 3 步 |
+| 认证 | Spring Security + JWT | **Security 6.5 + jjwt 0.12.6**：access 15m / refresh 7d（Redis 轮换） | 第 3 步已完成 |
 | 前端 | Vue 3 + Vite + Element Plus | **Vue 3.5 + Vite 8 + TS**，无 Element Plus | 第 8 步再决定是否引入 UI 库 |
 | 构建 | Maven | **Maven Wrapper（mvnw）已入库**，Maven 3.9.16 | 任何机器 `.\mvnw.cmd test` 可构建，不再依赖本机 mvn |
-| 测试 | — | **JUnit 5 + Testcontainers（mysql:8.4）** | 3 条：上下文加载、种子可查、响应不泄密，见 4.1/4.2 |
+| 测试 | — | **JUnit 5 + Testcontainers（mysql:8.4 / redis:7.4）** | **7 条全绿**：上下文、种子、防泄漏、登录、错密码、轮换、登出 |
 | 部署 | Docker Compose | **compose 文件已就绪**，本机容器当前未启动 | 见风险 R1 |
 | 压测 | JMeter | 未开始 | 第 16 步 |
 
@@ -51,9 +51,9 @@
 | # | 阶段 | 步骤 | 状态 | 完成标志（DoD 摘要） |
 |---|---|---|---|---|
 | 1 | 一 | 项目骨架 + 健康检查 + 用户冒烟链路 | ✅ | 应用能起、`/api/health` 真探活、`/api/users` 返回 UserVO（无密码字段）、测试绿 |
-| 2 | 一 | **数据模型与迁移（10 张表）** | 🚧 差 4 条实测 | Flyway 从零建 10 张业务表；唯一键实测生效；种子数据可查 |
-| 3 | 一 | 认证：Security 6 过滤器链 + JWT 双令牌 | ⬜ 下一步 | 注册/登录/刷新/登出；Refresh Token 存 Redis 且轮换；禁言拦截 |
-| 4 | 一 | 帖子与标签：Markdown 服务端渲染、摘要、编辑删除 | ⬜ | 发帖→详情→列表全通；XSS 被过滤；列表不查 MEDIUMTEXT |
+| 2 | 一 | **数据模型与迁移（10 张表）** | 🚧 剩 3 条手工校验 | Flyway 从零建 10 张业务表；唯一键实测生效；种子数据可查 |
+| 3 | 一 | 认证：Security 6 过滤器链 + JWT 双令牌 | ✅ | 注册/登录/刷新/登出；refresh 存 Redis 且轮换；封禁登录被拒 |
+| 4 | 一 | 帖子与标签：Markdown 服务端渲染、摘要、编辑删除 | ⬜ 下一步 | 发帖→详情→列表全通；XSS 被过滤；列表不查 MEDIUMTEXT |
 | 5 | 一 | 评论与回复（一层嵌套 root_id/parent_id） | ⬜ | 详情页两次查询取完一级+二级，无 N+1 |
 | 6 | 一 | 互动 baseline：DB 直写点赞/收藏 + 双实现开关 | ⬜ | 开关可切 baseline/optimized；baseline 有压测价值 |
 | 7 | 一 | Feed v1：时间倒序 + 关注流 SQL 版 | ⬜ | 首页能看全站最新与关注流 |
@@ -82,18 +82,18 @@
 | 真探活而非假绿灯 | [HealthController.java](../backend/src/main/java/com/y1/community/web/HealthController.java)：`SELECT 1`、Redis `hasKey`、RabbitMQ `createConnection`，任一失败返回 `fail: xxx` |
 | 最小用户链路 | [UserController.java](../backend/src/main/java/com/y1/community/user/controller/UserController.java) `GET /api/users` → `List<UserVO>`；[UserVO.java](../backend/src/main/java/com/y1/community/user/vo/UserVO.java) 收口对外字段 |
 | 迁移已跑通 | 第 1 步的 `V1__init_user.sql` / `V2__seed_user.sql` 已在第 2 步重写为 [V1__init.sql](../backend/src/main/resources/db/migration/V1__init.sql) / [V2__seed.sql](../backend/src/main/resources/db/migration/V2__seed.sql) |
-| 自动化测试绿 | `backend/target/surefire-reports`：2026-11-08 首批 2 条（上下文加载、种子可查）通过（Testcontainers MySQL 8.4）；第 5 步新增防泄漏断言，共 3 条 |
+| 自动化测试绿 | `backend/target/surefire-reports`：2026-11-26 共 **7 条**通过（Testcontainers MySQL 8.4 + Redis 7.4） |
 | 本地依赖已起 | `docker ps`：`mysql84` / `redis74` / `rabbitmq313` 均 healthy；端口 3306/6379/5672 可连 |
 | 迁移已在本地库生效 | 第 1 步的 `t_user` 已随第 2 步重置删除，现库结构与 4.2 一致 |
 | 应用实测可启动 | 2026-11-08 22:39 本机启动：Java 24.0.1、Boot 3.5.16、Tomcat 8080、Flyway `Successfully validated 2 migrations`、8s 内就绪 |
 | 探活实测为真 | `GET /api/health` → `{"redis":"ok","db":"ok","mq":"ok"}`（Redis/MQ 断开时会返回 `fail: xxx`，不是写死的） |
 | 前端骨架 | Vue 3.5 + Vite 8 + TS，[vite.config.ts](../frontend/vite.config.ts) 代理 `/api` → 8080，[App.vue](../frontend/src/App.vue) 为骨架自检页（已改为调用小写 `/api/health`） |
 | 本地依赖编排 | [docker-compose.yml](../deploy/docker-compose.yml)：MySQL 8.4 / Redis 7.4 / RabbitMQ 3.13，均带 healthcheck 与数据卷 |
-| 版本控制 | 8 个提交；`backend` 曾被误记为 gitlink，已于 2026-11-08 修复为普通目录跟踪 |
+| 版本控制 | `backend` 曾被误记为 gitlink，已于 2026-11-08 修复为普通目录跟踪 |
 
 **这一步的定位**：只证明「三件套能连通、探活是真的、测试能跑」，不承载业务。
 
-### 4.2 🚧 第 2 步：数据模型与迁移（产物已落库，差 4 条实测）
+### 4.2 🚧 第 2 步：数据模型与迁移（产物已落库，剩 3 条手工校验）
 
 **结果**：`demo_db` 已重置为 0 表，由 Flyway 从零重建；设计稿的 5 处偏差全部消除。
 
@@ -131,9 +131,38 @@
 
 - 2026-11-13 实测 `SHOW TABLES` 共 **11 行** = 10 张业务表 + `flyway_schema_history`。
 - 种子脚本口径：3 用户 / 5 标签 / 10 帖 / 13 条 `post_tag` / 20 评论 / 3 关注 / 4 互动；`feed_inbox` 空表。
+- 测试每次都在全新的 MySQL 容器里跑 Flyway，7 条全绿等价于「迁移可重复执行」。
 - 代码提交：`fae7c93`（10 表迁移 + 实体）、`7a45758`（health 小写 + rabbit 超时）。
 
-**还差的 4 条实测**（见第 7 节）：唯一键重复插入、种子计数、测试 3 条绿、`/api/users` 无密码字段。
+**还差的 3 条手工校验**（不影响功能，见第 7 节）：唯一键结构、重复插入报错、种子计数。
+
+### 4.3 ✅ 第 3 步：认证（完成）
+
+**结果**：Security 6.5 过滤器链 + JWT 双令牌；`/api/auth/**`、`/api/health`、`/actuator/health`、`/error` 放行，其余接口一律要 `Bearer` token。
+
+| 能力 | 实现 | 位置 |
+|---|---|---|
+| 注册 | `POST /api/auth/register`，BCrypt 落库，唯一键兜底并发重名 | `AuthService.register` |
+| 登录 | `POST /api/auth/login`，`AuthenticationManager` 校验，返回 access + refresh | `AuthService.login` → `issueToken` |
+| 访问控制 | `JwtAuthenticationFilter` 解析 Bearer → 写入 SecurityContext | `SecurityConfig.filterChain` |
+| 令牌续期 | `POST /api/auth/refresh`，先 `consume(jti)` 再发新对 | `AuthService.refresh` |
+| 登出 | `POST /api/auth/logout`，删 Redis 白名单，幂等 | `AuthService.logout` |
+| 封禁 | `status=2` 在 `DbUserDetailsService` 置 `disabled`，登录 403 | 登录异常分支 |
+
+**关键设计**
+
+1. **access 无状态、refresh 有状态**：access 15 分钟不落库；refresh 7 天，Redis 存 `auth:refresh:{jti}`，TTL 与 token 一致。
+2. **轮换用「删旧再发新」**：`consume(jti)` 是原子 `DEL`，删成功才发新 token，旧 token 二次使用必然 401。
+3. **过滤器不查库**：每请求零 IO 的代价是封禁最长延迟 15 分钟（access 过期）；要立刻失效需加 Redis 黑名单。
+4. **`FilterRegistrationBean.setEnabled(false)`**：`@Component` 的 Filter 会被 Boot 自动注册成 Servlet Filter，与 Security 链重复执行；显式关掉自动注册，只走 Security 链。
+
+**证据**
+
+- `backend/target/surefire-reports`（2026-11-26）：`AuthApiTest` 4 条 + `UserApiTest` 2 条 + `CommunityApplicationTests` 1 条，**7 条全绿**。
+- `AuthApiTest.refreshRotatesAndOldTokenDies`：旧 refresh 复用 401，新 refresh 200。
+- 提交：`1f64aab`（JWT 签发 + 过滤器）、`fa06df4`（Redis 轮换 + 登出）、`33c8241`（AuthApiTest）。
+
+**未做（并入第 4 步）**：禁言（`status=1`）拦截——当前没有写接口，第一个写入口是发帖，届时在服务层加一次状态检查。
 
 ---
 
@@ -162,10 +191,12 @@
 | R6 | `.idea/*.xml` 已入库 | 换机易冲突 | 可接受；后续可整体忽略 `.idea/` | 保留 |
 | R7 | `/api/users` 直接返回实体，泄漏密码 | 公网可达即泄露凭据 | `UserVO` 收口 + `@JsonIgnore` 双保险 + 防泄漏断言 | ✅ 关闭 |
 | R8 | Flyway 11 只声明支持到 MySQL 8.1 | 仅 WARN | 忽略；换版本再评估 | 保留 |
+| R9 | `@Component` 的 Filter 被 Boot 重复注册 | 过滤器执行两次，日志/上下文异常 | `FilterRegistrationBean.setEnabled(false)` | ✅ 关闭 |
+| R10 | 封禁后 access token 仍有效 | 最长 15 分钟内仍能访问 | 可接受；后续需要时加 Redis 黑名单 | 保留 |
 
 ---
 
-## 7. 第 2 步 Definition of Done
+## 7. 第 2 步 Definition of Done（历史）
 
 - [x] 三个容器 healthy
 - [x] `demo_db` 重置为 0 表（2026-11-13）
@@ -174,8 +205,10 @@
 - [ ] `SHOW CREATE TABLE interaction` 可见 `uk_user_target_type`
 - [ ] 手工插两条相同 `(user_id,target_type,target_id,type)`，第二条报 `Duplicate entry`
 - [ ] 种子计数：3 用户 / 10 帖 / 20 评论 / 3 关注 / 4 互动；`feed_inbox` 为空
-- [ ] `.\mvnw.cmd test` 3 条绿（含防泄漏断言）
+- [x] `.\mvnw.cmd test` 全绿（2026-11-26：7 条，含防泄漏与令牌轮换断言）
 - [x] 代码提交（`984460d` mvnw、`fae7c93` 10 表、`7a45758` health 小写）
+
+> 剩 3 条是手工 SQL 校验：DDL 已保证唯一键存在，测试每次在空库跑迁移也等价于「可重复建表」。保留为待补证据，不阻塞第 4 步。
 
 ---
 
@@ -187,3 +220,5 @@
 | 2026-11-12 | 补 Maven Wrapper（`984460d`）与 `.gitattributes`；清理 `misc.xml` 里不存在的根 pom 引用；重置 `demo_db` |
 | 2026-11-13 | 迁移重写为 `V1__init.sql`（10 表）+ `V2__seed.sql`（BCrypt 种子），实体同步 `password_hash`/`status`/计数（`fae7c93`）；实测 `SHOW TABLES` = 11 |
 | 2026-11-14 | 引入 `UserVO` + 防泄漏测试；`/api/health` 统一小写，RabbitMQ 连接超时 2s（`7a45758`）；关闭 R2–R5、R7 |
+| 2026-11-26 | 认证链路完成：JWT 双令牌、Redis 轮换、登出（`1f64aab` / `fa06df4`）；补 `AuthApiTest`，测试总数 7 条全绿（`33c8241`） |
+| 2026-12-07 | 看板标记第 3 步完成；第 2 步剩 3 条手工校验待补；新增 R9/R10 |

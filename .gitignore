@@ -37,3 +37,7 @@ build/
 
 ### Mac OS ###
 .DS_Store
+
+### Lark doc authoring scratch files ###
+draft_*_folder/
+_pd*.json
