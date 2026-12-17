@@ -1,6 +1,6 @@
 # dev-com 项目进度看板
 
-> 最后更新：2026-12-07 23:40（Asia/Shanghai）
+> 最后更新：2026-12-17 23:35（Asia/Shanghai）
 > 用途：跨会话的唯一进度事实源。每完成一步，更新第 3 节状态 + 第 4 节证据 + 第 8 节变更记录。
 > 状态口径：✅ 完成（有可复现证据） / 🚧 进行中 / ⬜ 未开始。没有证据的一律不算完成。
 
@@ -38,7 +38,7 @@
 | 认证 | Spring Security + JWT | **Security 6.5 + jjwt 0.12.6**：access 15m / refresh 7d（Redis 轮换） | 第 3 步已完成 |
 | 前端 | Vue 3 + Vite + Element Plus | **Vue 3.5 + Vite 8 + TS**，无 Element Plus | 第 8 步再决定是否引入 UI 库 |
 | 构建 | Maven | **Maven Wrapper（mvnw）已入库**，Maven 3.9.16 | 任何机器 `.\mvnw.cmd test` 可构建，不再依赖本机 mvn |
-| 测试 | — | **JUnit 5 + Testcontainers（mysql:8.4 / redis:7.4）** | **7 条全绿**：上下文、种子、防泄漏、登录、错密码、轮换、登出 |
+| 测试 | — | **JUnit 5 + Testcontainers（mysql:8.4 / redis:7.4）** | **12 条全绿**：原 7 条 + `PostApiTest` 5 条（发帖转义/列表不查正文/编辑删除/越权/禁言） |
 | 部署 | Docker Compose | **compose 文件已就绪**，本机容器当前未启动 | 见风险 R1 |
 | 压测 | JMeter | 未开始 | 第 16 步 |
 
@@ -51,9 +51,9 @@
 | # | 阶段 | 步骤 | 状态 | 完成标志（DoD 摘要） |
 |---|---|---|---|---|
 | 1 | 一 | 项目骨架 + 健康检查 + 用户冒烟链路 | ✅ | 应用能起、`/api/health` 真探活、`/api/users` 返回 UserVO（无密码字段）、测试绿 |
-| 2 | 一 | **数据模型与迁移（10 张表）** | 🚧 剩 3 条手工校验 | Flyway 从零建 10 张业务表；唯一键实测生效；种子数据可查 |
+| 2 | 一 | **数据模型与迁移（10 张表）** | ✅ | Flyway 从零建 10 张业务表；唯一键实测生效；种子数据可查 |
 | 3 | 一 | 认证：Security 6 过滤器链 + JWT 双令牌 | ✅ | 注册/登录/刷新/登出；refresh 存 Redis 且轮换；封禁登录被拒 |
-| 4 | 一 | 帖子与标签：Markdown 服务端渲染、摘要、编辑删除 | ⬜ 下一步 | 发帖→详情→列表全通；XSS 被过滤；列表不查 MEDIUMTEXT |
+| 4 | 一 | 帖子与标签：Markdown 服务端渲染、摘要、编辑删除 | ✅ | 发帖→详情→列表全通；XSS 被过滤；列表不查 MEDIUMTEXT |
 | 5 | 一 | 评论与回复（一层嵌套 root_id/parent_id） | ⬜ | 详情页两次查询取完一级+二级，无 N+1 |
 | 6 | 一 | 互动 baseline：DB 直写点赞/收藏 + 双实现开关 | ⬜ | 开关可切 baseline/optimized；baseline 有压测价值 |
 | 7 | 一 | Feed v1：时间倒序 + 关注流 SQL 版 | ⬜ | 首页能看全站最新与关注流 |
@@ -93,7 +93,7 @@
 
 **这一步的定位**：只证明「三件套能连通、探活是真的、测试能跑」，不承载业务。
 
-### 4.2 🚧 第 2 步：数据模型与迁移（产物已落库，剩 3 条手工校验）
+### 4.2 ✅ 第 2 步：数据模型与迁移（完成）
 
 **结果**：`demo_db` 已重置为 0 表，由 Flyway 从零重建；设计稿的 5 处偏差全部消除。
 
@@ -134,7 +134,13 @@
 - 测试每次都在全新的 MySQL 容器里跑 Flyway，7 条全绿等价于「迁移可重复执行」。
 - 代码提交：`fae7c93`（10 表迁移 + 实体）、`7a45758`（health 小写 + rabbit 超时）。
 
-**还差的 3 条手工校验**（不影响功能，见第 7 节）：唯一键结构、重复插入报错、种子计数。
+**3 条手工 SQL 校验（2026-12-17 已在 `mysql84` 的 `demo_db` 补完）**
+
+| 校验 | 实测结果 |
+|---|---|
+| 唯一键结构 | `SHOW CREATE TABLE interaction` 可见 `UNIQUE KEY uk_user_target_type (user_id, target_type, target_id, type)` |
+| 重复插入报错 | 同四元组连续插两次，第二次报 `ERROR 1062 ... Duplicate entry '1-1-999999-1' for key 'interaction.uk_user_target_type'` |
+| 种子计数 | 清理历史手工测试残留（`tester01` 用户、`interaction.id=9999`）后：3 用户 / 5 标签 / 10 帖 / 13 条 `post_tag` / 20 评论 / 3 关注 / 4 互动，`feed_inbox` 为 0 |
 
 ### 4.3 ✅ 第 3 步：认证（完成）
 
@@ -163,6 +169,35 @@
 - 提交：`1f64aab`（JWT 签发 + 过滤器）、`fa06df4`（Redis 轮换 + 登出）、`33c8241`（AuthApiTest）。
 
 **未做（并入第 4 步）**：禁言（`status=1`）拦截——当前没有写接口，第一个写入口是发帖，届时在服务层加一次状态检查。
+
+### 4.4 ✅ 第 4 步：帖子与标签（完成）
+
+| 小步 | 内容 | 证据 |
+|---|---|---|
+| 4a | `Post` 实体/Mapper、`MarkdownService`、分页插件、commonmark | 提交 `58bd330` |
+| 4b | 发帖（含禁言拦截）、详情、`PostDetailVO` | 提交 `70e27d0` |
+| 4c | 列表分页、标签、编辑、删除、`PostApiTest` | 提交 `35fefe8` |
+
+**能力清单**
+
+| 能力 | 实现 |
+|---|---|
+| 发帖 | `POST /api/posts`：校验标题/正文/标签，`requireCanWrite` 拦截禁言（1）与封禁（2），`user.post_count + 1` 同事务 |
+| 详情 | `GET /api/posts/{id}`：只返回 `status=0` 的帖子，含作者昵称与标签列表 |
+| 列表 | `GET /api/posts?page=&size=&tagId=`：`select` 只取摘要列（不查 `content_md`/`content_html`），按 `created_at DESC, id DESC` 排序，`size` 上限 100；标签与昵称批量查，无 N+1 |
+| 标签 | `TagService.bind/unbind/namesByPostIds`：清洗去重、最多 5 个、超长截断、自动建标签、`DuplicateKeyException` 兜底并发同名标签，`tag.post_count` 同事务维护 |
+| 编辑 | `PUT /api/posts/{id}`：仅作者可改，重新渲染 HTML 与摘要；`tagNames == null` 不改标签、空列表清空 |
+| 删除 | `DELETE /api/posts/{id}`：仅作者可删，软下架 `status=1`、解绑标签、`post_count` 用 `GREATEST(..., 0)` 防负数 |
+| 分页外壳 | `PageVO<T>(records, total, page, size)`，不直接暴露 MP 的 `Page` |
+
+**本轮修复（测试暴露的问题）**
+
+- `MarkdownService.toSummary` 原来直接用 `TextContentRenderer`，markdown 里的原始 HTML 块会原样进入摘要（如 `<script>alert(1)</script>`）；改为 `PlainTextVisitor` 只收集 `Text`/`Code`/代码块节点，摘要不再残留 `<`。HTML 渲染端的 `escapeHtml(true)` 保持不变。
+
+**证据**
+
+- 2026-12-17 `./mvnw.cmd -B -ntp test`：**12 条全绿**（`AuthApiTest` 4 + `UserApiTest` 2 + `PostApiTest` 5 + 上下文 1）。
+- `PostApiTest` 覆盖：XSS 转义 + 标签绑定、列表不返回正文列、作者编辑与删除后详情 404、他人编辑 403、禁言用户发帖 403。
 
 ---
 
@@ -202,13 +237,11 @@
 - [x] `demo_db` 重置为 0 表（2026-11-13）
 - [x] 启动应用，Flyway `Successfully applied 2 migrations`
 - [x] 业务表 10 张 + `flyway_schema_history`（共 11 行）
-- [ ] `SHOW CREATE TABLE interaction` 可见 `uk_user_target_type`
-- [ ] 手工插两条相同 `(user_id,target_type,target_id,type)`，第二条报 `Duplicate entry`
-- [ ] 种子计数：3 用户 / 10 帖 / 20 评论 / 3 关注 / 4 互动；`feed_inbox` 为空
-- [x] `.\mvnw.cmd test` 全绿（2026-11-26：7 条，含防泄漏与令牌轮换断言）
+- [x] `SHOW CREATE TABLE interaction` 可见 `uk_user_target_type`（2026-12-17）
+- [x] 手工插两条相同 `(user_id,target_type,target_id,type)`，第二条报 `Duplicate entry`（2026-12-17，报错 `Duplicate entry '1-1-999999-1' for key 'interaction.uk_user_target_type'`）
+- [x] 种子计数：3 用户 / 10 帖 / 20 评论 / 3 关注 / 4 互动；`feed_inbox` 为空（2026-12-17，已清理历史手工测试残留）
+- [x] `.\mvnw.cmd test` 全绿（2026-12-17：12 条；含防泄漏、令牌轮换、发帖/列表/标签/禁言断言）
 - [x] 代码提交（`984460d` mvnw、`fae7c93` 10 表、`7a45758` health 小写）
-
-> 剩 3 条是手工 SQL 校验：DDL 已保证唯一键存在，测试每次在空库跑迁移也等价于「可重复建表」。保留为待补证据，不阻塞第 4 步。
 
 ---
 
@@ -222,3 +255,4 @@
 | 2026-11-14 | 引入 `UserVO` + 防泄漏测试；`/api/health` 统一小写，RabbitMQ 连接超时 2s（`7a45758`）；关闭 R2–R5、R7 |
 | 2026-11-26 | 认证链路完成：JWT 双令牌、Redis 轮换、登出（`1f64aab` / `fa06df4`）；补 `AuthApiTest`，测试总数 7 条全绿（`33c8241`） |
 | 2026-12-07 | 看板标记第 3 步完成；第 2 步剩 3 条手工校验待补；新增 R9/R10 |
+| 2026-12-17 | 补完第 2 步 3 条手工校验（唯一键 / 重复插入 / 种子计数）并清理 `demo_db` 历史残留，第 2 步关闭；第 4 步 4c 完成并提交 `35fefe8`，修复 `MarkdownService.toSummary` 摘要残留原始 HTML 的问题；测试 12 条全绿。环境备注：Docker Desktop 29.x 下 Java 的 `File.exists()` 对命名管道返回 false，导致 Testcontainers 找不到 Docker；已在 Docker Desktop 开启 `ExposeDockerAPIOnTCP2375` 并在 `~/.testcontainers.properties` 配 `docker.host=tcp://127.0.0.1:2375` |
