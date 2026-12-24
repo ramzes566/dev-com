@@ -1,6 +1,6 @@
 # dev-com 项目进度看板
 
-> 最后更新：2026-12-17 23:35（Asia/Shanghai）
+> 最后更新：2026-12-25 00:15（Asia/Shanghai）
 > 用途：跨会话的唯一进度事实源。每完成一步，更新第 3 节状态 + 第 4 节证据 + 第 8 节变更记录。
 > 状态口径：✅ 完成（有可复现证据） / 🚧 进行中 / ⬜ 未开始。没有证据的一律不算完成。
 
@@ -38,7 +38,7 @@
 | 认证 | Spring Security + JWT | **Security 6.5 + jjwt 0.12.6**：access 15m / refresh 7d（Redis 轮换） | 第 3 步已完成 |
 | 前端 | Vue 3 + Vite + Element Plus | **Vue 3.5 + Vite 8 + TS**，无 Element Plus | 第 8 步再决定是否引入 UI 库 |
 | 构建 | Maven | **Maven Wrapper（mvnw）已入库**，Maven 3.9.16 | 任何机器 `.\mvnw.cmd test` 可构建，不再依赖本机 mvn |
-| 测试 | — | **JUnit 5 + Testcontainers（mysql:8.4 / redis:7.4）** | **12 条全绿**：原 7 条 + `PostApiTest` 5 条（发帖转义/列表不查正文/编辑删除/越权/禁言） |
+| 测试 | — | **JUnit 5 + Testcontainers（mysql:8.4 / redis:7.4）** | **18 条全绿**：原 12 条 + `CommentApiTest` 6 条（嵌套列表/发评论/回复层级/跨帖回复/禁言/404+校验） |
 | 部署 | Docker Compose | **compose 文件已就绪**，本机容器当前未启动 | 见风险 R1 |
 | 压测 | JMeter | 未开始 | 第 16 步 |
 
@@ -54,7 +54,7 @@
 | 2 | 一 | **数据模型与迁移（10 张表）** | ✅ | Flyway 从零建 10 张业务表；唯一键实测生效；种子数据可查 |
 | 3 | 一 | 认证：Security 6 过滤器链 + JWT 双令牌 | ✅ | 注册/登录/刷新/登出；refresh 存 Redis 且轮换；封禁登录被拒 |
 | 4 | 一 | 帖子与标签：Markdown 服务端渲染、摘要、编辑删除 | ✅ | 发帖→详情→列表全通；XSS 被过滤；列表不查 MEDIUMTEXT |
-| 5 | 一 | 评论与回复（一层嵌套 root_id/parent_id） | ⬜ | 详情页两次查询取完一级+二级，无 N+1 |
+| 5 | 一 | 评论与回复（一层嵌套 root_id/parent_id） | ✅ | 详情页两次查询取完一级+二级，无 N+1 |
 | 6 | 一 | 互动 baseline：DB 直写点赞/收藏 + 双实现开关 | ⬜ | 开关可切 baseline/optimized；baseline 有压测价值 |
 | 7 | 一 | Feed v1：时间倒序 + 关注流 SQL 版 | ⬜ | 首页能看全站最新与关注流 |
 | 8 | 一 | 前端串联：登录、列表、详情、评论、点赞 | ⬜ | 浏览器可完整演示，阶段一收口 |
@@ -199,6 +199,31 @@
 - 2026-12-17 `./mvnw.cmd -B -ntp test`：**12 条全绿**（`AuthApiTest` 4 + `UserApiTest` 2 + `PostApiTest` 5 + 上下文 1）。
 - `PostApiTest` 覆盖：XSS 转义 + 标签绑定、列表不返回正文列、作者编辑与删除后详情 404、他人编辑 403、禁言用户发帖 403。
 
+### 4.5 ✅ 第 5 步：评论与回复（完成）
+
+**接口**
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `GET` | `/api/posts/{postId}/comments` | 返回一级评论树，二级回复挂在对应一级评论的 `replies` 下；只返回 `status=0` 的评论 |
+| `POST` | `/api/posts/{postId}/comments` | 发评论/回复；`parentId` 为空发一级评论，非空回复该评论；返回 `CommentVO`（201） |
+
+**关键设计**
+
+1. **一层嵌套的落库规则**：回复一级评论时 `root_id = parent.id`、`parent_id = parent.id`；回复二级评论时 `root_id = parent.root_id`、`parent_id = parent.id`。无论回几层，都只落在两级结构里，不产生无限嵌套。
+2. **固定查询、无 N+1**：一次查 `root_id IS NULL` 的一级评论、一次查 `root_id IS NOT NULL` 的二级回复（都走 `idx_post_root`），内存按 `root_id` 分组；用户昵称用 `selectBatchIds` 一次取完（含 `reply_to_user_id` 对应昵称），三级结构一次拼好。
+3. **`reply_to_user_id` 冗余**：发回复时写入被回复人 id，列表渲染直接批量换昵称，不再逐条 join 用户表。
+4. **排序**：一级评论与回复均按 `created_at ASC, id ASC`，符合楼层阅读顺序。
+5. **写入校验复用**：把原 `PostService.requireCanWrite` 抽成 `UserWriteGuard`，发帖与评论共用同一套禁言（1）/封禁（2）拦截；评论还要校验帖子存在且 `status=0`、被回复评论存在且属于同一帖子。
+6. **计数**：评论插入与 `post.comment_count + 1` 同一事务。
+
+**证据**
+
+- 2026-12-25 `./mvnw.cmd -B -ntp test`：**18 条全绿**（`AuthApiTest` 4 + `UserApiTest` 2 + `PostApiTest` 5 + `CommentApiTest` 6 + 上下文 1）。
+- `CommentApiTest` 覆盖：种子评论嵌套列表（一级 2001/2002，2003 挂在 2001 下）、发一级评论并校验 `commentCount`、回复一级与回复二级都归到同一 `rootId` 且 `replies` 不再嵌套、跨帖回复 404、禁言用户评论 403、帖子不存在 404 / 空白内容 400。
+
+**未做（留给后续步骤）**：评论删除/软删除展示、评论点赞（并入第 9 步互动体系）、评论分页（当前一帖评论量小，一次取完）。
+
 ---
 
 ## 5. 第 2 步的 4 个决策（已全部落地）
@@ -256,3 +281,4 @@
 | 2026-11-26 | 认证链路完成：JWT 双令牌、Redis 轮换、登出（`1f64aab` / `fa06df4`）；补 `AuthApiTest`，测试总数 7 条全绿（`33c8241`） |
 | 2026-12-07 | 看板标记第 3 步完成；第 2 步剩 3 条手工校验待补；新增 R9/R10 |
 | 2026-12-17 | 补完第 2 步 3 条手工校验（唯一键 / 重复插入 / 种子计数）并清理 `demo_db` 历史残留，第 2 步关闭；第 4 步 4c 完成并提交 `35fefe8`，修复 `MarkdownService.toSummary` 摘要残留原始 HTML 的问题；测试 12 条全绿。环境备注：Docker Desktop 29.x 下 Java 的 `File.exists()` 对命名管道返回 false，导致 Testcontainers 找不到 Docker；已在 Docker Desktop 开启 `ExposeDockerAPIOnTCP2375` 并在 `~/.testcontainers.properties` 配 `docker.host=tcp://127.0.0.1:2375` |
+| 2026-12-25 | 第 5 步评论与回复完成：`Comment` 实体/Mapper、`CommentService`（固定三次查询出评论树，无 N+1）、`CommentController`、`CreateCommentRequest`、`CommentVO`；抽出 `UserWriteGuard` 供发帖与评论共用；新增 `CommentApiTest` 6 条，全量 18 条全绿 |
