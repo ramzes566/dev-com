@@ -13,6 +13,7 @@ import com.y1.community.post.vo.PostSummaryVO;
 import com.y1.community.tag.service.TagService;
 import com.y1.community.user.entity.User;
 import com.y1.community.user.mapper.UserMapper;
+import com.y1.community.user.service.UserWriteGuard;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -32,15 +33,18 @@ public class PostService {
     private final UserMapper userMapper;
     private final MarkdownService markdownService;
     private final TagService tagService;
+    private final UserWriteGuard userWriteGuard;
 
     public PostService(PostMapper postMapper,
                        UserMapper userMapper,
                        MarkdownService markdownService,
-                       TagService tagService) {
+                       TagService tagService,
+                       UserWriteGuard userWriteGuard) {
         this.postMapper = postMapper;
         this.userMapper = userMapper;
         this.markdownService = markdownService;
         this.tagService = tagService;
+        this.userWriteGuard = userWriteGuard;
     }
 
     @Transactional
@@ -49,7 +53,7 @@ public class PostService {
         if (user == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "用户不存在");
         }
-        requireCanWrite(user);
+        userWriteGuard.requireCanWrite(user);
 
         Post post = new Post();
         post.setUserId(userId);
@@ -105,7 +109,7 @@ public class PostService {
     @Transactional
     public PostDetailVO update(Long userId, Long postId, UpdatePostRequest req) {
         Post post = requireOwned(userId, postId);
-        requireCanWrite(userMapper.selectById(userId));
+        userWriteGuard.requireCanWrite(userMapper.selectById(userId));
 
         post.setTitle(req.title());
         post.setContentMd(req.contentMd());
@@ -170,15 +174,5 @@ public class PostService {
                 p.getCommentCount(),
                 p.getCreatedAt()
         )).toList();
-    }
-
-    /** 禁言（1）和封禁（2）都不允许写；封禁在登录时已拦住，这里主要挡禁言 */
-    private void requireCanWrite(User user) {
-        if (Integer.valueOf(2).equals(user.getStatus())) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "账号已被封禁");
-        }
-        if (Integer.valueOf(1).equals(user.getStatus())) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "账号已被禁言，无法发帖");
-        }
     }
 }
